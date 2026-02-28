@@ -1,0 +1,175 @@
+:root {
+  --dock-height: 230px;
+  --keyboard-offset: 0px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  min-height: 100%;
+  background: #000;
+  font-family: "Space Grotesk", "Segoe UI", sans-serif;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  min-height: 100vh;
+}
+
+.ram-shell {
+  position: fixed;
+  inset: 0;
+  padding: 0.7rem 0.7rem calc(var(--dock-height) + 0.7rem);
+  background: transparent;
+  overflow: clip;
+  isolation: isolate;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.ram-toolbar {
+  position: absolute;
+  top: 0.65rem;
+  right: 0.65rem;
+  z-index: 10001;
+  pointer-events: auto;
+}
+
+#ram-refresh {
+  font: inherit;
+  border-radius: 0.5rem;
+  border: 1px solid #2a2a2a;
+  background: #0a0a0a;
+  color: #efefef;
+  padding: 0.42rem 0.7rem;
+  cursor: pointer;
+}
+
+#ram-refresh:hover {
+  border-color: #3a3a3a;
+}
+
+.ram-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border: 1px solid #222;
+  border-radius: 0.85rem;
+  background: #fff;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  z-index: 1;
+  pointer-events: auto;
+}
+
+.dock-tab {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10002;
+  pointer-events: none;
+  overflow: clip;
+  isolation: isolate;
+}
+
+.dock {
+  position: relative;
+  transform: translateY(calc(-1 * var(--keyboard-offset)));
+  transition: transform 100ms linear;
+  pointer-events: none;
+  width: 100%;
+}
+
+.dock-inner {
+  pointer-events: auto;
+  margin: 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid #1a1a1a;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: 0;
+  background: #000;
+  box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.45);
+  padding: 0.5rem;
+  padding-bottom: calc(0.55rem + env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+  max-height: calc(var(--dock-height) + env(safe-area-inset-bottom, 0px));
+  contain: layout paint;
+}
+
+.dock-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.45rem;
+  margin-top: 0.45rem;
+}
+
+.dock-log {
+  margin-top: 0;
+  margin-bottom: 0;
+  min-height: 78px;
+  max-height: 125px;
+  overflow: auto;
+  font-size: 0.84rem;
+  line-height: 1.3;
+  background: #000;
+  border: 1px solid #000;
+  border-radius: 0.55rem;
+  color: #f5f5f5;
+  padding: 0.65rem;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.dock input,
+.dock button {
+  font: inherit;
+  border-radius: 0.5rem;
+  border: 1px solid #1c1c1c;
+  background: #000;
+  color: #f5f5f5;
+  padding: 0.5rem 0.65rem;
+  text-align: left;
+  max-width: 100%;
+}
+
+.dock input {
+  min-width: 0;
+  width: 100%;
+}
+
+.dock button {
+  white-space: nowrap;
+}
+
+.dock button {
+  cursor: pointer;
+  border-color: #2a2a2a;
+}
+
+.dock input::placeholder {
+  color: #8d8d8d;
+}
+
+@media (max-width: 900px) {
+  :root {
+    --dock-height: 240px;
+  }
+
+  .ram-toolbar {
+    top: 0.55rem;
+    right: 0.55rem;
+  }
+}
