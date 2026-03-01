@@ -1,14 +1,177 @@
 #!/usr/bin/env python3
 import json
 import os
+import socket
 import subprocess
+import threading
+import time
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-HOST = "0.0.0.0"
+HOST = "::"
 PORT = 8000
-DEFAULT_SESSION_ID = "shivy-omdxe"
+DEFAULT_SESSION_ID = "omdxe"
+MAX_TRACKED_RUNS = 24
+MAX_LINES_PER_RUN = 1200
+MAX_MESSAGES_PER_RUN = 80
+
+
+class ProgressTracker:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._next_id = 1
+        self._runs = {}
+        self._run_order = []
+
+    def start(self, *, message: str, session_id: str, resume_last: bool, cmd: list[str]):
+        with self._lock:
+            run_id = self._next_id
+            self._next_id += 1
+
+            run = {
+                "id": run_id,
+                "status": "running",
+                "started_at": time.time(),
+                "finished_at": None,
+                "pid": None,
+                "message": message,
+                "session_id": session_id,
+                "resume_last": bool(resume_last),
+                "cmd": list(cmd),
+                "thread_id": None,
+                "events_seen": 0,
+                "messages": [],
+                "final_message": "",
+                "returncode": None,
+                "error": "",
+                "lines": [],
+            }
+
+            self._runs[run_id] = run
+            self._run_order.append(run_id)
+            self._trim_locked()
+            return run_id
+
+    def set_pid(self, run_id: int, pid: int):
+        with self._lock:
+            run = self._runs.get(run_id)
+            if not run:
+                return
+            run["pid"] = int(pid)
+
+    def append_line(self, run_id: int, stream: str, raw_line: str):
+        line = raw_line.rstrip("\r\n")
+        if not line:
+            return
+
+        with self._lock:
+            run = self._runs.get(run_id)
+            if not run:
+                return
+
+            run["lines"].append(
+                {
+                    "ts": time.time(),
+                    "stream": stream,
+                    "line": line,
+                }
+            )
+            if len(run["lines"]) > MAX_LINES_PER_RUN:
+                run["lines"] = run["lines"][-MAX_LINES_PER_RUN:]
+
+            self._apply_event_locked(run, line)
+
+    def finish(self, run_id: int, *, status: str, returncode=None, error: str = "", parsed=None):
+        with self._lock:
+            run = self._runs.get(run_id)
+            if not run:
+                return
+
+            run["status"] = status
+            run["finished_at"] = time.time()
+            run["returncode"] = returncode
+            run["error"] = error or ""
+
+            if parsed:
+                if parsed.get("thread_id"):
+                    run["thread_id"] = parsed.get("thread_id")
+                run["events_seen"] = max(run.get("events_seen", 0), int(parsed.get("events_seen", 0)))
+                if parsed.get("messages"):
+                    run["messages"] = list(parsed["messages"])[-MAX_MESSAGES_PER_RUN:]
+                run["final_message"] = str(parsed.get("final_message", ""))[:12000]
+
+    def snapshot(self):
+        with self._lock:
+            ordered = [self._serialize_locked(self._runs[run_id]) for run_id in self._run_order if run_id in self._runs]
+
+        active = [run for run in ordered if run["status"] == "running"]
+        recent = [run for run in ordered if run["status"] != "running"][-10:]
+
+        return {
+            "active": active,
+            "recent": list(reversed(recent)),
+        }
+
+    def get(self, run_id: int):
+        with self._lock:
+            run = self._runs.get(run_id)
+            if not run:
+                return None
+            return self._serialize_locked(run)
+
+    def _serialize_locked(self, run):
+        return {
+            "id": run["id"],
+            "status": run["status"],
+            "started_at": run["started_at"],
+            "finished_at": run["finished_at"],
+            "pid": run["pid"],
+            "message": run["message"][:2000],
+            "session_id": run["session_id"],
+            "resume_last": run["resume_last"],
+            "thread_id": run["thread_id"],
+            "events_seen": run["events_seen"],
+            "messages": list(run["messages"][-20:]),
+            "final_message": run["final_message"],
+            "returncode": run["returncode"],
+            "error": run["error"],
+            "lines": list(run["lines"][-280:]),
+        }
+
+    def _apply_event_locked(self, run, line: str):
+        if not line.startswith("{"):
+            return
+
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            return
+
+        run["events_seen"] += 1
+        ev_type = event.get("type")
+
+        if ev_type == "thread.started":
+            run["thread_id"] = event.get("thread_id") or run.get("thread_id")
+            return
+
+        if ev_type == "item.completed":
+            item = event.get("item") or {}
+            if item.get("type") == "agent_message":
+                text = item.get("text")
+                if text:
+                    run["messages"].append(str(text))
+                    run["messages"] = run["messages"][-MAX_MESSAGES_PER_RUN:]
+                    run["final_message"] = run["messages"][-1]
+
+    def _trim_locked(self):
+        while len(self._run_order) > MAX_TRACKED_RUNS:
+            oldest = self._run_order.pop(0)
+            self._runs.pop(oldest, None)
+
+
+PROGRESS = ProgressTracker()
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -21,7 +184,9 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        if self.path.startswith("/api/health"):
+        path = urlparse(self.path).path
+
+        if path == "/api/health":
             self._write_json(
                 HTTPStatus.OK,
                 {
@@ -32,72 +197,166 @@ class Handler(SimpleHTTPRequestHandler):
             )
             return
 
+        if path == "/api/progress":
+            self._write_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    **PROGRESS.snapshot(),
+                },
+            )
+            return
+
+        if path.startswith("/api/progress/"):
+            run_id_text = path.removeprefix("/api/progress/").strip("/")
+            try:
+                run_id = int(run_id_text)
+            except ValueError:
+                self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid run id"})
+                return
+
+            run = PROGRESS.get(run_id)
+            if not run:
+                self._write_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "run not found", "run_id": run_id})
+                return
+
+            self._write_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "run": run,
+                },
+            )
+            return
+
+        if path in ("/ps", "/ps/"):
+            self._serve_ps_page()
+            return
+
         super().do_GET()
 
     def do_POST(self):
-        if self.path.startswith("/api/codex/send"):
+        path = urlparse(self.path).path
+
+        if path == "/api/codex/start":
+            self._handle_codex_start()
+            return
+
+        if path == "/api/codex/send":
             self._handle_codex_send()
             return
 
         self._write_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
 
-    def _handle_codex_send(self):
+    def _serve_ps_page(self):
+        page_path = os.path.join(ROOT, "ps.html")
+        if not os.path.exists(page_path):
+            self._write_json(
+                HTTPStatus.NOT_FOUND,
+                {"ok": False, "error": "ps.html not found"},
+            )
+            return
+
+        with open(page_path, "rb") as handle:
+            body = handle.read()
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle_codex_start(self):
         try:
-            payload = self._read_json_body()
+            message, resume_last, session_id, timeout_s = self._read_codex_payload()
         except ValueError as exc:
             self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
 
-        message = str(payload.get("message", "")).strip()
-        resume_last = bool(payload.get("resume_last", True))
-        session_id = str(payload.get("session_id", DEFAULT_SESSION_ID)).strip()
-        timeout_s = int(payload.get("timeout_s", 180))
+        cmd = _build_codex_cmd(message, resume_last, session_id)
+        run_id = PROGRESS.start(
+            message=message,
+            session_id=session_id,
+            resume_last=resume_last,
+            cmd=cmd,
+        )
 
-        if not message:
-            self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "message is required"})
+        worker = threading.Thread(
+            target=_execute_codex_run,
+            args=(run_id, cmd, timeout_s),
+            daemon=True,
+        )
+        worker.start()
+
+        self._write_json(
+            HTTPStatus.ACCEPTED,
+            {
+                "ok": True,
+                "accepted": True,
+                "run_id": run_id,
+                "resume_last": resume_last,
+                "session_id": session_id,
+                "timeout_s": timeout_s,
+            },
+        )
+
+    def _handle_codex_send(self):
+        try:
+            message, resume_last, session_id, timeout_s = self._read_codex_payload()
+        except ValueError as exc:
+            self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
 
         cmd = _build_codex_cmd(message, resume_last, session_id)
+        run_id = PROGRESS.start(
+            message=message,
+            session_id=session_id,
+            resume_last=resume_last,
+            cmd=cmd,
+        )
 
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=ROOT,
-                text=True,
-                capture_output=True,
-                timeout=max(10, min(timeout_s, 600)),
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            self._write_json(
-                HTTPStatus.GATEWAY_TIMEOUT,
-                {
-                    "ok": False,
-                    "error": "codex request timed out",
-                    "timeout_s": timeout_s,
-                },
-            )
-            return
-        except FileNotFoundError:
-            self._write_json(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                {
-                    "ok": False,
-                    "error": "codex binary not found",
-                },
-            )
+        result = _execute_codex_run(run_id, cmd, timeout_s)
+
+        if result["http_status"] != HTTPStatus.OK:
+            payload = {
+                "ok": False,
+                "error": result["error"],
+                "run_id": run_id,
+            }
+            if result["http_status"] == HTTPStatus.GATEWAY_TIMEOUT:
+                payload["timeout_s"] = timeout_s
+            self._write_json(result["http_status"], payload)
             return
 
-        parsed = _parse_codex_output(proc.stdout, proc.stderr)
         self._write_json(
             HTTPStatus.OK,
             {
-                "ok": proc.returncode == 0,
-                "returncode": proc.returncode,
+                "ok": result["ok"],
+                "returncode": result["returncode"],
                 "resume_last": resume_last,
-                **parsed,
+                "run_id": run_id,
+                **result["parsed"],
             },
         )
+
+    def _read_codex_payload(self):
+        payload = self._read_json_body()
+
+        message = str(payload.get("message", "")).strip()
+        if not message:
+            raise ValueError("message is required")
+
+        resume_last = bool(payload.get("resume_last", True))
+        session_id = str(payload.get("session_id", DEFAULT_SESSION_ID)).strip()
+
+        try:
+            timeout_s = int(payload.get("timeout_s", 180))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("timeout_s must be an integer") from exc
+
+        timeout_s = max(10, min(timeout_s, 3600))
+        return message, resume_last, session_id, timeout_s
 
     def _read_json_body(self):
         length = self.headers.get("Content-Length")
@@ -130,6 +389,102 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+def _execute_codex_run(run_id: int, cmd: list[str], timeout_s: int):
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=1,
+        )
+    except FileNotFoundError:
+        PROGRESS.finish(run_id, status="failed", error="codex binary not found")
+        return {
+            "ok": False,
+            "http_status": HTTPStatus.INTERNAL_SERVER_ERROR,
+            "error": "codex binary not found",
+            "returncode": None,
+            "parsed": {},
+        }
+    except OSError as exc:
+        PROGRESS.finish(run_id, status="failed", error=f"failed to launch codex: {exc}")
+        return {
+            "ok": False,
+            "http_status": HTTPStatus.INTERNAL_SERVER_ERROR,
+            "error": f"failed to launch codex: {exc}",
+            "returncode": None,
+            "parsed": {},
+        }
+
+    PROGRESS.set_pid(run_id, proc.pid)
+
+    stdout_lines = []
+    stderr_lines = []
+
+    def pump(pipe, stream_name: str, sink: list[str]):
+        for raw in iter(pipe.readline, ""):
+            sink.append(raw)
+            PROGRESS.append_line(run_id, stream_name, raw)
+        pipe.close()
+
+    out_thread = threading.Thread(
+        target=pump,
+        args=(proc.stdout, "stdout", stdout_lines),
+        daemon=True,
+    )
+    err_thread = threading.Thread(
+        target=pump,
+        args=(proc.stderr, "stderr", stderr_lines),
+        daemon=True,
+    )
+    out_thread.start()
+    err_thread.start()
+
+    try:
+        returncode = proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out_thread.join(timeout=2.0)
+        err_thread.join(timeout=2.0)
+        PROGRESS.finish(
+            run_id,
+            status="timeout",
+            error="codex request timed out",
+        )
+        return {
+            "ok": False,
+            "http_status": HTTPStatus.GATEWAY_TIMEOUT,
+            "error": "codex request timed out",
+            "returncode": None,
+            "parsed": {},
+        }
+
+    out_thread.join(timeout=2.0)
+    err_thread.join(timeout=2.0)
+
+    stdout_text = "".join(stdout_lines)
+    stderr_text = "".join(stderr_lines)
+    parsed = _parse_codex_output(stdout_text, stderr_text)
+    run_status = "ok" if returncode == 0 else "failed"
+    PROGRESS.finish(
+        run_id,
+        status=run_status,
+        returncode=returncode,
+        error="" if returncode == 0 else "codex returned non-zero exit code",
+        parsed=parsed,
+    )
+
+    return {
+        "ok": returncode == 0,
+        "http_status": HTTPStatus.OK,
+        "error": "",
+        "returncode": returncode,
+        "parsed": parsed,
+    }
 
 
 def _which_codex():
@@ -190,9 +545,21 @@ def _parse_codex_output(stdout: str, stderr: str):
     }
 
 
+class IPv6ThreadingHTTPServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except OSError:
+            # Some systems do not expose or permit toggling dual-stack behavior.
+            pass
+        super().server_bind()
+
+
 def main():
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"Serving sh-ivy dev server on http://{HOST}:{PORT}")
+    server = IPv6ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"Serving omdxe dev server on http://[{HOST}]:{PORT}")
     server.serve_forever()
 
 

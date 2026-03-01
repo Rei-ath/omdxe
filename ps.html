@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>omdxe Progress Stream</title>
+  <style>
+    :root {
+      --bg: #060606;
+      --panel: #0f0f0f;
+      --line: #212121;
+      --ink: #f1f1f1;
+      --muted: #a7a7a7;
+      --accent: #62d1ff;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Space Grotesk", "Segoe UI", sans-serif;
+    }
+
+    body {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      gap: 0.8rem;
+      padding: 0.8rem;
+    }
+
+    .top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.7rem;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      border-radius: 0.7rem;
+      padding: 0.65rem 0.75rem;
+    }
+
+    .title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 700;
+    }
+
+    .hint {
+      margin: 0.12rem 0 0;
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+
+    .top a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 0.9rem;
+      white-space: nowrap;
+    }
+
+    .grid {
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr);
+      gap: 0.8rem;
+    }
+
+    .panel {
+      min-height: 0;
+      border: 1px solid var(--line);
+      border-radius: 0.7rem;
+      background: var(--panel);
+      overflow: hidden;
+      display: grid;
+      grid-template-rows: auto auto 1fr;
+    }
+
+    .panel h2 {
+      margin: 0;
+      font-size: 0.9rem;
+      letter-spacing: 0.02em;
+      padding: 0.55rem 0.65rem;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .meta {
+      margin: 0;
+      padding: 0.45rem 0.65rem;
+      color: var(--muted);
+      font-size: 0.82rem;
+      border-bottom: 1px solid var(--line);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    pre {
+      margin: 0;
+      padding: 0.65rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      line-height: 1.34;
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .runs {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      overflow: auto;
+    }
+
+    .run {
+      padding: 0.58rem 0.65rem;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .run:last-child {
+      border-bottom: 0;
+    }
+
+    .run strong {
+      display: block;
+      font-size: 0.84rem;
+    }
+
+    .run span {
+      display: block;
+      margin-top: 0.2rem;
+      color: var(--muted);
+      font-size: 0.78rem;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    @media (max-width: 980px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div>
+      <h1 class="title">omdxe Live Progress</h1>
+      <p class="hint">Open this at <code>/ps</code> while sending from the tab.</p>
+    </div>
+    <a href="/">Back</a>
+  </div>
+
+  <div class="grid">
+    <section class="panel">
+      <h2>Active Runs</h2>
+      <p id="active-meta" class="meta">Waiting for activity...</p>
+      <pre id="active-lines">No active process.</pre>
+    </section>
+
+    <section class="panel">
+      <h2>Recent Runs</h2>
+      <p id="recent-meta" class="meta">No completed runs yet.</p>
+      <ul id="recent-list" class="runs"></ul>
+    </section>
+  </div>
+
+  <script type="module">
+    const dom = {
+      activeMeta: document.getElementById("active-meta"),
+      activeLines: document.getElementById("active-lines"),
+      recentMeta: document.getElementById("recent-meta"),
+      recentList: document.getElementById("recent-list")
+    };
+
+    let pollTimer = null;
+
+    function fmtTs(ts) {
+      if (!ts) {
+        return "-";
+      }
+
+      const d = new Date(ts * 1000);
+      return d.toLocaleTimeString();
+    }
+
+    function elapsedText(startedAt, finishedAt) {
+      if (!startedAt) {
+        return "-";
+      }
+
+      const end = finishedAt || Date.now() / 1000;
+      const sec = Math.max(0, Math.floor(end - startedAt));
+      return `${sec}s`;
+    }
+
+    function runMeta(run) {
+      return [
+        `run #${run.id} | ${run.status.toUpperCase()} | events ${run.events_seen}`,
+        `pid: ${run.pid || "-"}`,
+        `thread: ${run.thread_id || "-"}`,
+        `started: ${fmtTs(run.started_at)} | elapsed: ${elapsedText(run.started_at, run.finished_at)}`,
+        `prompt: ${String(run.message || "").slice(0, 200)}`,
+        run.error ? `error: ${run.error}` : ""
+      ].filter(Boolean).join("\n");
+    }
+
+    function renderActive(activeRuns) {
+      const runs = Array.isArray(activeRuns) ? activeRuns : [];
+      if (runs.length === 0) {
+        dom.activeMeta.textContent = "No active run. Send from omdxe tab to start.";
+        dom.activeLines.textContent = "No active process.";
+        return;
+      }
+
+      dom.activeMeta.textContent = `Active runs: ${runs.length}`;
+
+      const blocks = runs.map((run) => {
+        const lines = (run.lines || []).slice(-44).map((entry) => {
+          return `${fmtTs(entry.ts)} [${entry.stream}] ${entry.line}`;
+        });
+
+        const detail = lines.length > 0 ? lines.join("\n") : "Run active, waiting for output...";
+        return `${runMeta(run)}\n${detail}`;
+      });
+
+      dom.activeLines.textContent = blocks.join("\n\n====================\n\n");
+      dom.activeLines.scrollTop = dom.activeLines.scrollHeight;
+    }
+
+    function renderRecent(recentRuns) {
+      const runs = Array.isArray(recentRuns) ? recentRuns : [];
+      dom.recentMeta.textContent = runs.length > 0
+        ? `Showing ${runs.length} most recent completed runs.`
+        : "No completed runs yet.";
+
+      dom.recentList.innerHTML = "";
+      for (const run of runs) {
+        const item = document.createElement("li");
+        item.className = "run";
+
+        const title = document.createElement("strong");
+        title.textContent = `#${run.id} ${String(run.status || "").toUpperCase()} | pid ${run.pid || "-"} | ${elapsedText(run.started_at, run.finished_at)} | events ${run.events_seen}`;
+
+        const meta = document.createElement("span");
+        const messagePreview = String(run.message || "").slice(0, 160);
+        const finalPreview = String(run.final_message || "").slice(0, 200);
+        meta.textContent = [
+          `thread: ${run.thread_id || "-"}`,
+          `prompt: ${messagePreview || "-"}`,
+          finalPreview ? `final: ${finalPreview}` : "",
+          run.error ? `error: ${run.error}` : ""
+        ].filter(Boolean).join("\n");
+
+        item.append(title, meta);
+        dom.recentList.append(item);
+      }
+    }
+
+    async function tick() {
+      try {
+        const res = await fetch("/api/progress", { cache: "no-store" });
+        const payload = await res.json();
+
+        if (!res.ok || !payload.ok) {
+          dom.activeMeta.textContent = `Progress API error (${res.status}).`;
+          return;
+        }
+
+        renderActive(payload.active || []);
+        renderRecent(payload.recent || []);
+      } catch (err) {
+        dom.activeMeta.textContent = `Progress API unreachable: ${err.message}`;
+      } finally {
+        pollTimer = setTimeout(tick, 700);
+      }
+    }
+
+    window.addEventListener("beforeunload", () => {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+      }
+    });
+
+    tick();
+  </script>
+</body>
+</html>

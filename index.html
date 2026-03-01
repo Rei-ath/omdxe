@@ -3,29 +3,27 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>sh-ivy omdxe</title>
-  <link rel="stylesheet" href="./src/styles.css?v=20260228-11" />
+  <title>omdxe</title>
+  <link rel="stylesheet" href="./src/styles.css?v=20260301-02" />
 </head>
 <body>
   <main class="ram-shell" id="ram-shell">
-    <div class="ram-toolbar">
-      <button id="ram-refresh" type="button">Refresh</button>
-    </div>
     <iframe id="ram-frame" class="ram-frame" title="Browser RAM Canvas"></iframe>
-  </main>
 
-  <div class="dock-tab" id="dock-tab">
-    <div class="dock" id="dock">
-      <div class="dock-inner">
-        <pre class="dock-log" id="codex-log"></pre>
-        <form id="dock-form" class="dock-row">
-          <input id="dock-input" type="text" placeholder="Send to omdxe..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
-          <button id="dock-send" type="submit">Send</button>
-        </form>
+    <div class="dock-tab" id="dock-tab">
+      <div class="dock" id="dock">
+        <div class="dock-inner">
+          <pre class="dock-log" id="codex-log"></pre>
+          <form id="dock-form" class="dock-row">
+            <input id="dock-input" type="text" placeholder="Send to omdxe..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+            <button id="ram-refresh" type="button" title="Refresh out-tab" aria-label="Refresh out-tab">&#8635;</button>
+            <button id="dock-send" type="submit">Send</button>
+          </form>
+        </div>
       </div>
     </div>
-  </div>
+  </main>
 
-  <script type="module" src="./src/main.js?v=20260228-11"></script>
+  <script type="module" src="./src/main.js?v=20260301-02"></script>
 </body>
 </html>
