@@ -1,6 +1,9 @@
 :root {
   --dock-height: 230px;
   --keyboard-offset: 0px;
+  --dock-control-height: 2.25rem;
+  --dock-collapsed-height: calc(var(--dock-control-height) + 1.45rem);
+  --dock-expanded-height: min(46svh, 360px);
 }
 
 * {
@@ -20,14 +23,19 @@ body {
 
 body {
   min-height: 100vh;
+  min-height: 100svh;
 }
 
 .ram-shell {
   position: fixed;
   inset: 0;
-  padding: 0.4rem 0.4rem calc(var(--dock-height) + 0.45rem);
-  background: transparent;
-  overflow: clip;
+  height: 100vh;
+  height: 100svh;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: env(safe-area-inset-top, 0px) 0 0 0;
+  background: #000;
+  overflow: hidden;
   isolation: isolate;
   z-index: 1;
   pointer-events: none;
@@ -59,7 +67,11 @@ body {
   border: 1px solid #2a2a2a;
   background: #0a0a0a;
   color: #efefef;
-  padding: 0.42rem 0.7rem;
+  padding: 0.42rem 0;
+  min-width: 2.3rem;
+  height: var(--dock-control-height);
+  text-align: center;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -71,17 +83,14 @@ body {
   position: relative;
   width: 100%;
   height: 100%;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 0.95rem;
-  background: #fff;
-  box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.18),
-    0 24px 56px rgba(0, 0, 0, 0.52),
-    0 0 72px rgba(130, 170, 255, 0.18);
+  border: 0;
+  border-radius: 0;
+  background: #000;
+  box-shadow: none;
   overflow: hidden;
   z-index: 1;
   pointer-events: auto;
-  opacity: 0.985;
+  opacity: 1;
 }
 
 .dock-tab {
@@ -97,13 +106,17 @@ body {
 
 .dock {
   position: relative;
-  transform: translateY(calc(-1 * var(--keyboard-offset)));
-  transition: transform 100ms linear;
+  transform: none;
+  transition: none;
   pointer-events: none;
   width: 100%;
 }
 
 .dock-inner {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  position: relative;
   pointer-events: auto;
   margin: 0;
   width: 100%;
@@ -117,24 +130,175 @@ body {
   background: #000;
   box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.45);
   padding: 0.5rem;
-  padding-bottom: calc(0.55rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: 0.5rem;
   overflow: hidden;
-  max-height: calc(var(--dock-height) + env(safe-area-inset-bottom, 0px));
+  height: var(--dock-expanded-height);
+  min-height: var(--dock-collapsed-height);
+  max-height: min(62svh, 430px);
+  transition: height 160ms ease;
   contain: layout paint;
+}
+
+.dock.is-collapsed .dock-inner {
+  height: var(--dock-collapsed-height);
+}
+
+.dock.is-dragging .dock-inner {
+  transition: none;
+}
+
+.dock-topline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 3;
+  display: block;
+  height: 0.8rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: ns-resize;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .dock-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
   gap: 0.45rem;
   margin-top: 0.45rem;
+  min-height: var(--dock-control-height);
+  width: 100%;
+  min-width: 0;
+}
+
+.dock-session {
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  margin-top: 0.38rem;
+  min-height: 1.65rem;
+  padding: 0.1rem 0.15rem 0;
+  font-size: 0.68rem;
+  line-height: 1.24;
+  letter-spacing: 0.01em;
+  color: #8f8f8f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dock-session-meta,
+.dock-session-buzz {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dock-session-buzz {
+  color: #74d6ff;
+}
+
+.dock.is-collapsed .dock-session {
+  display: none;
+}
+
+#ram-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dock-input-wrap {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--dock-control-height);
+  border: 1px solid #1c1c1c;
+  border-radius: 0.5rem;
+  background: #000;
+  overflow: hidden;
+  align-self: stretch;
+}
+
+#dock-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.3rem;
+  height: var(--dock-control-height);
+  padding-left: 0;
+  padding-right: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  text-align: center;
+  font-size: 1.15rem;
+  font-weight: 600;
+  line-height: 1;
+  align-self: stretch;
+}
+
+#dock-input {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding-top: 0;
+  padding-bottom: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+#ram-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.3rem;
+  height: var(--dock-control-height);
+  padding: 0;
+  text-align: center;
+  align-self: stretch;
+}
+
+.dock-processing {
+  width: 0.62rem;
+  height: 0.62rem;
+  border-radius: 999px;
+  background: #3c3c3c;
+  opacity: 0.42;
+  flex: 0 0 auto;
+  pointer-events: none;
+  justify-self: center;
+  align-self: center;
+  transition: opacity 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.dock-processing.is-active {
+  background: #5bd7ff;
+  opacity: 1;
+  box-shadow: 0 0 0.65rem rgba(91, 215, 255, 0.8);
+  animation: dock-processing-pulse 850ms ease-in-out infinite;
+}
+
+#dock-send.is-processing {
+  color: #9ce6ff;
 }
 
 .dock-log {
+  flex: 1 1 auto;
   margin-top: 0;
   margin-bottom: 0;
-  min-height: 78px;
-  max-height: 125px;
+  min-height: 96px;
+  max-height: 100%;
   overflow: auto;
   font-size: 0.84rem;
   line-height: 1.3;
@@ -147,10 +311,23 @@ body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
+  transition: opacity 120ms ease, max-height 140ms ease, padding 140ms ease, border-width 140ms ease, margin 140ms ease;
+}
+
+.dock.is-collapsed .dock-log {
+  opacity: 0;
+  max-height: 0;
+  min-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-width: 0;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .dock input,
-.dock button {
+.dock button:not(.dock-topline) {
   font: inherit;
   border-radius: 0.5rem;
   border: 1px solid #1c1c1c;
@@ -161,22 +338,96 @@ body {
   max-width: 100%;
 }
 
+@keyframes dock-processing-pulse {
+  0% {
+    transform: scale(0.9);
+  }
+  50% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(0.9);
+  }
+}
+
 .dock input {
   min-width: 0;
   width: 100%;
 }
 
-.dock button {
+.dock button:not(.dock-topline) {
   white-space: nowrap;
 }
 
-.dock button {
+.dock button:not(.dock-topline) {
   cursor: pointer;
   border-color: #2a2a2a;
 }
 
 .dock input::placeholder {
   color: #8d8d8d;
+}
+
+.ram-reset-dialog {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.ram-reset-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.ram-reset-card {
+  width: min(92vw, 360px);
+  margin: 0;
+  border: 1px solid #1f1f1f;
+  border-radius: 0.8rem;
+  background: #050505;
+  color: #f2f2f2;
+  padding: 0.9rem;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.ram-reset-card h2 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.25;
+}
+
+.ram-reset-card p {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.4;
+  color: #c9c9c9;
+}
+
+.ram-reset-actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+}
+
+.ram-reset-confirm,
+.ram-reset-exit {
+  font: inherit;
+  border-radius: 0.5rem;
+  border: 1px solid #2a2a2a;
+  padding: 0.45rem 0.8rem;
+  cursor: pointer;
+}
+
+.ram-reset-confirm {
+  background: #0e63ff;
+  color: #f9fbff;
+  border-color: #0f4fc2;
+}
+
+.ram-reset-exit {
+  background: #4b1116;
+  color: #ffd7dc;
+  border-color: #7a181f;
 }
 
 @media (max-width: 900px) {

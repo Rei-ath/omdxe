@@ -24,6 +24,7 @@ export async function startCodexRun(message, options = {}) {
   const resumeLast = options.resumeLast ?? true;
   const sessionId = options.sessionId ?? OMDXE_SESSION_ID;
   const timeoutS = Number.isFinite(options.timeoutS) ? options.timeoutS : RUN_TIMEOUT_SECONDS;
+  const commandPrefix = String(options.commandPrefix || "").trim().toLowerCase();
 
   const response = await fetch("/api/codex/start", {
     method: "POST",
@@ -34,6 +35,7 @@ export async function startCodexRun(message, options = {}) {
       message,
       resume_last: Boolean(resumeLast),
       session_id: String(sessionId),
+      command_prefix: commandPrefix,
       timeout_s: Math.max(10, Math.floor(timeoutS))
     })
   });

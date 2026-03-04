@@ -347,6 +347,10 @@ class Handler(SimpleHTTPRequestHandler):
         if not message:
             raise ValueError("message is required")
 
+        command_prefix = str(payload.get("command_prefix", "")).strip().lower()
+        if command_prefix not in ("", "om", "omxsession"):
+            raise ValueError("command_prefix must be 'om'")
+
         resume_last = bool(payload.get("resume_last", True))
         session_id = str(payload.get("session_id", DEFAULT_SESSION_ID)).strip()
 

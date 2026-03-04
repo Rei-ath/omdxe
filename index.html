@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>omdxe</title>
-  <link rel="stylesheet" href="./src/styles.css?v=20260301-02" />
+  <link rel="stylesheet" href="./src/styles.css?v=20260302-58" />
 </head>
 <body>
   <main class="ram-shell" id="ram-shell">
@@ -12,18 +12,37 @@
 
     <div class="dock-tab" id="dock-tab">
       <div class="dock" id="dock">
-        <div class="dock-inner">
+        <div id="dock-inner" class="dock-inner">
+          <button id="dock-topline" class="dock-topline" type="button" title="Collapse tab" aria-label="Collapse tab" aria-expanded="true"></button>
           <pre class="dock-log" id="codex-log"></pre>
           <form id="dock-form" class="dock-row">
-            <input id="dock-input" type="text" placeholder="Send to omdxe..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
-            <button id="ram-refresh" type="button" title="Refresh out-tab" aria-label="Refresh out-tab">&#8635;</button>
-            <button id="dock-send" type="submit">Send</button>
+            <span id="dock-processing" class="dock-processing" role="status" aria-live="polite" aria-label="Processing indicator"></span>
+            <div class="dock-input-wrap">
+              <input id="dock-input" type="text" placeholder="Talk here... use 'om ...' to run" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+            </div>
+            <button id="dock-send" type="submit" title="Send to omdxe" aria-label="Send to omdxe">&#936;</button>
+            <button id="ram-refresh" class="omxtab-input-button" type="button" title="Hard reset (RAM + cache + sessions)" aria-label="Hard reset (RAM + cache + sessions)">&#8635;</button>
           </form>
+          <div id="dock-session" class="dock-session" role="status" aria-live="polite" aria-label="Codex session status">
+            <span id="dock-session-meta" class="dock-session-meta"></span>
+            <span id="dock-session-buzz" class="dock-session-buzz"></span>
+          </div>
         </div>
       </div>
     </div>
   </main>
 
-  <script type="module" src="./src/main.js?v=20260301-02"></script>
+  <dialog id="ram-reset-dialog" class="ram-reset-dialog" aria-labelledby="ram-reset-title">
+    <form method="dialog" class="ram-reset-card">
+      <h2 id="ram-reset-title">Reset RAM state?</h2>
+      <p>This will replace the current RAM document with the default ripple state.</p>
+      <div class="ram-reset-actions">
+        <button id="ram-reset-confirm" type="button" class="ram-reset-confirm">Yes</button>
+        <button id="ram-reset-exit" type="button" class="ram-reset-exit">Exit</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="./src/main.js?v=20260302-58"></script>
 </body>
 </html>
