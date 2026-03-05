@@ -156,7 +156,7 @@ function getFreshLines(lines, lastLineKeySeen) {
 
   if (seenIndex === -1) {
     return {
-      lines: lines.slice(-36),
+      lines,
       latestLineKey,
       rotated: true
     };

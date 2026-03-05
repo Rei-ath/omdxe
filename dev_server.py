@@ -13,9 +13,6 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 HOST = "::"
 PORT = 8000
 DEFAULT_SESSION_ID = "omdxe"
-MAX_TRACKED_RUNS = 24
-MAX_LINES_PER_RUN = 1200
-MAX_MESSAGES_PER_RUN = 80
 
 
 class ProgressTracker:
@@ -78,8 +75,6 @@ class ProgressTracker:
                     "line": line,
                 }
             )
-            if len(run["lines"]) > MAX_LINES_PER_RUN:
-                run["lines"] = run["lines"][-MAX_LINES_PER_RUN:]
 
             self._apply_event_locked(run, line)
 
@@ -99,15 +94,15 @@ class ProgressTracker:
                     run["thread_id"] = parsed.get("thread_id")
                 run["events_seen"] = max(run.get("events_seen", 0), int(parsed.get("events_seen", 0)))
                 if parsed.get("messages"):
-                    run["messages"] = list(parsed["messages"])[-MAX_MESSAGES_PER_RUN:]
-                run["final_message"] = str(parsed.get("final_message", ""))[:12000]
+                    run["messages"] = list(parsed["messages"])
+                run["final_message"] = str(parsed.get("final_message", ""))
 
     def snapshot(self):
         with self._lock:
             ordered = [self._serialize_locked(self._runs[run_id]) for run_id in self._run_order if run_id in self._runs]
 
         active = [run for run in ordered if run["status"] == "running"]
-        recent = [run for run in ordered if run["status"] != "running"][-10:]
+        recent = [run for run in ordered if run["status"] != "running"]
 
         return {
             "active": active,
@@ -128,16 +123,16 @@ class ProgressTracker:
             "started_at": run["started_at"],
             "finished_at": run["finished_at"],
             "pid": run["pid"],
-            "message": run["message"][:2000],
+            "message": run["message"],
             "session_id": run["session_id"],
             "resume_last": run["resume_last"],
             "thread_id": run["thread_id"],
             "events_seen": run["events_seen"],
-            "messages": list(run["messages"][-20:]),
+            "messages": list(run["messages"]),
             "final_message": run["final_message"],
             "returncode": run["returncode"],
             "error": run["error"],
-            "lines": list(run["lines"][-280:]),
+            "lines": list(run["lines"]),
         }
 
     def _apply_event_locked(self, run, line: str):
@@ -162,13 +157,11 @@ class ProgressTracker:
                 text = item.get("text")
                 if text:
                     run["messages"].append(str(text))
-                    run["messages"] = run["messages"][-MAX_MESSAGES_PER_RUN:]
                     run["final_message"] = run["messages"][-1]
 
     def _trim_locked(self):
-        while len(self._run_order) > MAX_TRACKED_RUNS:
-            oldest = self._run_order.pop(0)
-            self._runs.pop(oldest, None)
+        # Keep full in-memory history by user request (no cap).
+        return
 
 
 PROGRESS = ProgressTracker()
@@ -177,6 +170,12 @@ PROGRESS = ProgressTracker()
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=ROOT, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        super().end_headers()
 
     def do_OPTIONS(self):
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -191,7 +190,7 @@ class Handler(SimpleHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "ok": True,
-                    "service": "shivy-dev-server",
+                    "service": "omdxe-dev-server",
                     "codex_bin": _which_codex(),
                 },
             )
@@ -396,6 +395,67 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def _execute_codex_run(run_id: int, cmd: list[str], timeout_s: int):
+    attempt = _run_codex_once(run_id, cmd, timeout_s)
+
+    if attempt["launch_error"]:
+        PROGRESS.finish(run_id, status="failed", error=attempt["launch_error"])
+        return {
+            "ok": False,
+            "http_status": HTTPStatus.INTERNAL_SERVER_ERROR,
+            "error": attempt["launch_error"],
+            "returncode": None,
+            "parsed": {},
+        }
+
+    final = attempt
+    if _should_retry_without_resume(cmd, attempt):
+        fallback_cmd = _build_non_resume_cmd(cmd)
+        PROGRESS.append_line(
+            run_id,
+            "system",
+            "resume recovery: state unavailable, retrying without resume",
+        )
+        retry = _run_codex_once(run_id, fallback_cmd, timeout_s)
+        if retry["launch_error"]:
+            PROGRESS.append_line(run_id, "system", f"resume recovery failed: {retry['launch_error']}")
+        else:
+            final = retry
+
+    if final["timed_out"]:
+        PROGRESS.finish(
+            run_id,
+            status="timeout",
+            error="codex request timed out",
+        )
+        return {
+            "ok": False,
+            "http_status": HTTPStatus.GATEWAY_TIMEOUT,
+            "error": "codex request timed out",
+            "returncode": None,
+            "parsed": {},
+        }
+
+    parsed = _parse_codex_output(final["stdout"], final["stderr"])
+    returncode = final["returncode"]
+    run_status = "ok" if returncode == 0 else "failed"
+    PROGRESS.finish(
+        run_id,
+        status=run_status,
+        returncode=returncode,
+        error="" if returncode == 0 else "codex returned non-zero exit code",
+        parsed=parsed,
+    )
+
+    return {
+        "ok": returncode == 0,
+        "http_status": HTTPStatus.OK,
+        "error": "",
+        "returncode": returncode,
+        "parsed": parsed,
+    }
+
+
+def _run_codex_once(run_id: int, cmd: list[str], timeout_s: int):
     try:
         proc = subprocess.Popen(
             cmd,
@@ -406,22 +466,20 @@ def _execute_codex_run(run_id: int, cmd: list[str], timeout_s: int):
             bufsize=1,
         )
     except FileNotFoundError:
-        PROGRESS.finish(run_id, status="failed", error="codex binary not found")
         return {
-            "ok": False,
-            "http_status": HTTPStatus.INTERNAL_SERVER_ERROR,
-            "error": "codex binary not found",
+            "launch_error": "codex binary not found",
+            "timed_out": False,
             "returncode": None,
-            "parsed": {},
+            "stdout": "",
+            "stderr": "",
         }
     except OSError as exc:
-        PROGRESS.finish(run_id, status="failed", error=f"failed to launch codex: {exc}")
         return {
-            "ok": False,
-            "http_status": HTTPStatus.INTERNAL_SERVER_ERROR,
-            "error": f"failed to launch codex: {exc}",
+            "launch_error": f"failed to launch codex: {exc}",
+            "timed_out": False,
             "returncode": None,
-            "parsed": {},
+            "stdout": "",
+            "stderr": "",
         }
 
     PROGRESS.set_pid(run_id, proc.pid)
@@ -432,6 +490,9 @@ def _execute_codex_run(run_id: int, cmd: list[str], timeout_s: int):
     def pump(pipe, stream_name: str, sink: list[str]):
         for raw in iter(pipe.readline, ""):
             sink.append(raw)
+            line = raw.rstrip("\r\n")
+            if _should_hide_live_line(stream_name, line):
+                continue
             PROGRESS.append_line(run_id, stream_name, raw)
         pipe.close()
 
@@ -454,41 +515,74 @@ def _execute_codex_run(run_id: int, cmd: list[str], timeout_s: int):
         proc.kill()
         out_thread.join(timeout=2.0)
         err_thread.join(timeout=2.0)
-        PROGRESS.finish(
-            run_id,
-            status="timeout",
-            error="codex request timed out",
-        )
         return {
-            "ok": False,
-            "http_status": HTTPStatus.GATEWAY_TIMEOUT,
-            "error": "codex request timed out",
+            "launch_error": "",
+            "timed_out": True,
             "returncode": None,
-            "parsed": {},
+            "stdout": "".join(stdout_lines),
+            "stderr": "".join(stderr_lines),
         }
 
     out_thread.join(timeout=2.0)
     err_thread.join(timeout=2.0)
 
-    stdout_text = "".join(stdout_lines)
-    stderr_text = "".join(stderr_lines)
-    parsed = _parse_codex_output(stdout_text, stderr_text)
-    run_status = "ok" if returncode == 0 else "failed"
-    PROGRESS.finish(
-        run_id,
-        status=run_status,
-        returncode=returncode,
-        error="" if returncode == 0 else "codex returned non-zero exit code",
-        parsed=parsed,
-    )
-
     return {
-        "ok": returncode == 0,
-        "http_status": HTTPStatus.OK,
-        "error": "",
+        "launch_error": "",
+        "timed_out": False,
         "returncode": returncode,
-        "parsed": parsed,
+        "stdout": "".join(stdout_lines),
+        "stderr": "".join(stderr_lines),
     }
+
+
+def _should_retry_without_resume(cmd: list[str], attempt: dict):
+    if not _is_resume_cmd(cmd):
+        return False
+    if attempt.get("timed_out"):
+        return False
+    if attempt.get("returncode") == 0:
+        return False
+
+    merged = f"{attempt.get('stderr', '')}\n{attempt.get('stdout', '')}".lower()
+    recovery_tokens = (
+        "state db missing rollout path",
+        "rollout::list",
+        "saved rollout",
+        "unknown thread",
+    )
+    return any(token in merged for token in recovery_tokens)
+
+
+def _is_resume_cmd(cmd: list[str]):
+    return len(cmd) >= 3 and cmd[0] == "codex" and cmd[1] == "exec" and cmd[2] == "resume"
+
+
+def _build_non_resume_cmd(cmd: list[str]):
+    if not _is_resume_cmd(cmd):
+        return list(cmd)
+
+    if "--json" in cmd:
+        flags_index = cmd.index("--json")
+        return [cmd[0], cmd[1], *cmd[flags_index:]]
+
+    tail = cmd[3:]
+    if tail:
+        tail = tail[1:]
+    return [cmd[0], cmd[1], *tail]
+
+
+def _should_hide_live_line(stream_name: str, line: str):
+    text = str(line or "").strip()
+    if not text:
+        return True
+
+    lowered = text.lower()
+    if stream_name == "stderr":
+        if "try_lock() not supported" in lowered and "could not update path" in lowered:
+            return True
+        if "codex_core::rollout::list" in lowered and "state db missing rollout path" in lowered:
+            return True
+    return False
 
 
 def _which_codex():
@@ -545,7 +639,7 @@ def _parse_codex_output(stdout: str, stderr: str):
         "events_seen": events_seen,
         "messages": agent_messages,
         "final_message": agent_messages[-1] if agent_messages else "",
-        "logs": logs[-40:],
+        "logs": logs,
     }
 
 

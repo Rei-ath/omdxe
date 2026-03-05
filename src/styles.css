@@ -93,6 +93,75 @@ body {
   opacity: 1;
 }
 
+.ram-response-strip {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--dock-height) + env(safe-area-inset-bottom, 0px));
+  z-index: 10001;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding: 0.2rem 0.7rem 0.34rem;
+  gap: 0.45rem;
+  overflow: hidden;
+}
+
+.ram-response-wave {
+  flex: 0 0 3rem;
+  width: 3rem;
+  height: 1.05rem;
+  align-self: flex-end;
+  opacity: 0.72;
+  transition: opacity 120ms ease;
+}
+
+.ram-response-text {
+  display: inline;
+  margin: 0;
+  max-width: 100%;
+  max-height: calc(100svh - var(--dock-height) - env(safe-area-inset-top, 0px) - 0.5rem);
+  overflow-x: hidden;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: clamp(0.84rem, 1.95vw, 1rem);
+  line-height: 1.32;
+  letter-spacing: 0.01em;
+  color: rgba(146, 222, 255, 0.96);
+  text-shadow:
+    0 0 10px rgba(46, 139, 255, 0.48),
+    0 0 24px rgba(19, 72, 170, 0.42);
+  opacity: 0;
+  transition: opacity 100ms linear;
+}
+
+.ram-response-strip.is-active .ram-response-text {
+  opacity: 1;
+}
+
+.ram-response-strip.is-active .ram-response-wave {
+  opacity: 0.96;
+}
+
+.dock-reveal-zone {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(34px + env(safe-area-inset-bottom, 0px));
+  z-index: 10003;
+  pointer-events: none;
+  background: transparent;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body.dock-hidden .dock-reveal-zone {
+  pointer-events: auto;
+}
+
 .dock-tab {
   position: fixed;
   left: 0;
@@ -100,8 +169,15 @@ body {
   bottom: 0;
   z-index: 10002;
   pointer-events: none;
+  overflow: hidden;
   overflow: clip;
   isolation: isolate;
+  transform: translateY(0);
+  transition: transform 170ms ease;
+}
+
+.dock-tab.is-hidden {
+  transform: translateY(calc(100% + env(safe-area-inset-bottom, 0px) + 2px));
 }
 
 .dock {
@@ -170,7 +246,7 @@ body {
 
 .dock-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 0.45rem;
   margin-top: 0.45rem;
@@ -269,24 +345,22 @@ body {
   align-self: stretch;
 }
 
-.dock-processing {
-  width: 0.62rem;
-  height: 0.62rem;
-  border-radius: 999px;
-  background: #3c3c3c;
-  opacity: 0.42;
-  flex: 0 0 auto;
+.wave-indicator svg {
+  display: block;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
-  justify-self: center;
-  align-self: center;
-  transition: opacity 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
 }
 
-.dock-processing.is-active {
-  background: #5bd7ff;
-  opacity: 1;
-  box-shadow: 0 0 0.65rem rgba(91, 215, 255, 0.8);
-  animation: dock-processing-pulse 850ms ease-in-out infinite;
+.wave-indicator path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+#dock-send.is-om-mode {
+  color: #ffc474;
 }
 
 #dock-send.is-processing {
@@ -336,18 +410,6 @@ body {
   padding: 0.5rem 0.65rem;
   text-align: left;
   max-width: 100%;
-}
-
-@keyframes dock-processing-pulse {
-  0% {
-    transform: scale(0.9);
-  }
-  50% {
-    transform: scale(1.16);
-  }
-  100% {
-    transform: scale(0.9);
-  }
 }
 
 .dock input {

@@ -13,6 +13,11 @@ function optionalElement(id) {
 export function getDockDom() {
   return {
     ramFrame: requireElement("ram-frame"),
+    ramResponseStrip: optionalElement("ram-response-strip"),
+    ramResponseWave: optionalElement("ram-response-wave"),
+    ramResponseText: optionalElement("ram-response-text"),
+    dockRevealZone: optionalElement("dock-reveal-zone"),
+    dockTab: requireElement("dock-tab"),
     dock: requireElement("dock"),
     dockInner: requireElement("dock-inner"),
     dockTopline: requireElement("dock-topline"),
@@ -21,7 +26,7 @@ export function getDockDom() {
     dockForm: requireElement("dock-form"),
     dockInput: requireElement("dock-input"),
     dockSend: requireElement("dock-send"),
-    dockProcessing: requireElement("dock-processing"),
+    dockProcessing: optionalElement("dock-processing"),
     dockSessionMeta: optionalElement("dock-session-meta"),
     dockSessionBuzz: optionalElement("dock-session-buzz"),
     ramResetDialog: requireElement("ram-reset-dialog"),
@@ -32,6 +37,7 @@ export function getDockDom() {
 
 export function installKeyboardDock(options = {}) {
   const dockEl = options?.dockEl || null;
+  const dockTabEl = options?.dockTabEl || null;
   const vv = window.visualViewport;
   let lastOffset = -1;
   let lastDockHeight = -1;
@@ -43,10 +49,16 @@ export function installKeyboardDock(options = {}) {
     }
 
     if (dockEl) {
-      const dockHeight = Math.max(0, Math.round(dockEl.getBoundingClientRect().height));
+      const isDockHidden = Boolean(dockTabEl && dockTabEl.classList.contains("is-hidden"));
+      const dockHeight = isDockHidden
+        ? 0
+        : Math.max(0, Math.round(dockEl.getBoundingClientRect().height));
       if (dockHeight > 0 && dockHeight !== lastDockHeight) {
         document.documentElement.style.setProperty("--dock-height", `${dockHeight}px`);
         lastDockHeight = dockHeight;
+      } else if (dockHeight === 0 && lastDockHeight !== 0) {
+        document.documentElement.style.setProperty("--dock-height", "0px");
+        lastDockHeight = 0;
       }
     }
   };
