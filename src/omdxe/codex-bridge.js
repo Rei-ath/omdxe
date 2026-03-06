@@ -10,13 +10,16 @@ export async function checkBridgeHealth() {
   try {
     const response = await fetch("/api/health", { cache: "no-store" });
     if (!response.ok) {
-      return false;
+      return null;
     }
 
     const payload = await response.json();
-    return Boolean(payload?.ok);
+    if (!payload?.ok) {
+      return null;
+    }
+    return payload;
   } catch {
-    return false;
+    return null;
   }
 }
 

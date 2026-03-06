@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>omdxe</title>
-  <link rel="stylesheet" href="./src/styles.css?v=20260302-78" />
+  <link rel="stylesheet" href="./src/styles.css?v=20260306-79" />
 </head>
 <body>
   <main class="ram-shell" id="ram-shell">
@@ -21,6 +21,7 @@
           <button id="dock-topline" class="dock-topline" type="button" title="Collapse tab" aria-label="Collapse tab" aria-expanded="true"></button>
           <pre class="dock-log" id="codex-log"></pre>
           <form id="dock-form" class="dock-row" onsubmit="return false">
+            <span id="dock-processing" class="dock-processing wave-indicator" role="status" aria-live="polite" aria-label="Processing indicator"></span>
             <div class="dock-input-wrap">
               <input id="dock-input" type="text" placeholder="Talk here... hold Ψ to switch Ω" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
             </div>
@@ -47,6 +48,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="./src/main.js?v=20260302-78"></script>
+  <script type="module" src="./src/main.js?v=20260306-79"></script>
 </body>
 </html>

@@ -5,6 +5,7 @@ import socket
 import subprocess
 import threading
 import time
+import re
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -192,6 +193,8 @@ class Handler(SimpleHTTPRequestHandler):
                     "ok": True,
                     "service": "omdxe-dev-server",
                     "codex_bin": _which_codex(),
+                    "model": _resolve_codex_model(),
+                    "reasoning_effort": _resolve_codex_reasoning_effort(),
                 },
             )
             return
@@ -589,6 +592,36 @@ def _which_codex():
     from shutil import which
 
     return which("codex")
+
+
+def _read_codex_config_value(key: str):
+    env_keys = {
+        "model": ("CODEX_MODEL", "OPENAI_MODEL"),
+        "model_reasoning_effort": ("CODEX_MODEL_REASONING_EFFORT",),
+    }
+    for env_key in env_keys.get(key, ()):
+        value = str(os.environ.get(env_key, "")).strip()
+        if value:
+            return value
+
+    config_path = os.path.expanduser("~/.codex/config.toml")
+    try:
+        with open(config_path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return ""
+
+    pattern = re.compile(rf"(?m)^\s*{re.escape(key)}\s*=\s*\"([^\"]+)\"")
+    match = pattern.search(text)
+    return match.group(1).strip() if match else ""
+
+
+def _resolve_codex_model():
+    return _read_codex_config_value("model")
+
+
+def _resolve_codex_reasoning_effort():
+    return _read_codex_config_value("model_reasoning_effort")
 
 
 def _build_codex_cmd(message: str, resume_last: bool, session_id: str):

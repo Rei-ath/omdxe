@@ -34,6 +34,8 @@ let pendingRunStarts = 0;
 let suppressToplineToggleUntilTs = 0;
 let dockExpandedHeightPx = 0;
 let bridgeReady = false;
+let bridgeModel = "";
+let bridgeReasoning = "";
 let isDockHidden = true;
 let sendMode = SEND_MODE_CHAT;
 let suppressSubmitUntilTs = 0;
@@ -762,8 +764,11 @@ function updateSessionStatus(state = "") {
   const env = `${Math.round(window.innerWidth)}x${Math.round(window.innerHeight)} ${Intl.DateTimeFormat().resolvedOptions().timeZone || "tz?"}`;
   const turnCount = Array.isArray(chatMemory?.turns) ? chatMemory.turns.length : 0;
   const modeGlyph = sendMode === SEND_MODE_OM ? "Ω" : "Ψ";
+  const modelLabel = bridgeModel
+    ? (bridgeReasoning ? `${bridgeModel}/${bridgeReasoning}` : bridgeModel)
+    : "model?";
   if (dom.dockSessionMeta) {
-    dom.dockSessionMeta.textContent = `session: ${omSessionId} | turns: ${turnCount}`;
+    dom.dockSessionMeta.textContent = `session: ${omSessionId} | turns: ${turnCount} | model: ${modelLabel}`;
   }
   if (dom.dockSessionBuzz) {
     const mode = state ? String(state) : "ready";
@@ -950,7 +955,7 @@ function installSendModeToggle() {
 }
 
 function installProcessingIndicatorRenderer() {
-  if (!dom.dockProcessing || processingIndicatorRenderer) {
+  if (processingIndicatorRenderer) {
     return;
   }
 
@@ -1268,8 +1273,10 @@ function setSurfaceResponseText(text) {
 }
 
 async function refreshBridgeHealthStatus() {
-  const ready = await checkBridgeHealth();
-  bridgeReady = Boolean(ready);
+  const health = await checkBridgeHealth();
+  bridgeReady = Boolean(health?.ok);
+  bridgeModel = bridgeReady ? String(health?.model || "").trim() : "";
+  bridgeReasoning = bridgeReady ? String(health?.reasoning_effort || "").trim() : "";
   if (bridgeReady) {
     logger.append("system: omdxe bridge ready.");
   } else {

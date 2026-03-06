@@ -246,7 +246,7 @@ body.dock-hidden .dock-reveal-zone {
 
 .dock-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: 2.45rem minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 0.45rem;
   margin-top: 0.45rem;
@@ -343,6 +343,30 @@ body.dock-hidden .dock-reveal-zone {
   padding: 0;
   text-align: center;
   align-self: stretch;
+}
+
+.dock-processing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.45rem;
+  min-width: 2.45rem;
+  height: 1.05rem;
+  padding: 0 0.08rem;
+  justify-self: center;
+  align-self: center;
+  opacity: 0.76;
+  pointer-events: none;
+  transition: opacity 120ms ease, filter 120ms ease;
+}
+
+.dock-processing.is-active {
+  opacity: 0.98;
+  filter: drop-shadow(0 0 0.55rem rgba(91, 215, 255, 0.42));
+}
+
+.dock-processing.is-om-mode {
+  filter: drop-shadow(0 0 0.55rem rgba(255, 174, 94, 0.34));
 }
 
 .wave-indicator svg {
