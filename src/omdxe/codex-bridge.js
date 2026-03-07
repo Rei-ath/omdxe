@@ -4,7 +4,7 @@ import {
   RUN_POLL_TIMEOUT_MS,
   RUN_TIMEOUT_SECONDS
 } from "./constants.js";
-import { lineKey, sleep } from "./util.js";
+import { sleep } from "./util.js";
 
 export async function checkBridgeHealth() {
   try {
@@ -58,8 +58,12 @@ export async function startCodexRun(message, options = {}) {
   return payload;
 }
 
-export async function fetchRun(runId) {
-  const response = await fetch(`/api/progress/${runId}`, { cache: "no-store" });
+export async function fetchRun(runId, options = {}) {
+  const afterLine = Number.isFinite(options.afterLine)
+    ? Math.max(0, Math.floor(options.afterLine))
+    : 0;
+  const query = afterLine > 0 ? `?after_line=${afterLine}` : "";
+  const response = await fetch(`/api/progress/${runId}${query}`, { cache: "no-store" });
   let payload = null;
 
   try {
@@ -89,32 +93,21 @@ export async function watchCodexRun(runId, options = {}) {
   const onLines = typeof options.onLines === "function" ? options.onLines : null;
   const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
 
-  let lastLineKeySeen = "";
+  let nextLineOffset = 0;
   const started = Date.now();
 
   while (Date.now() - started < pollTimeoutMs) {
-    const run = await fetchRun(runId);
+    const run = await fetchRun(runId, { afterLine: nextLineOffset });
     const lines = Array.isArray(run.lines) ? run.lines : [];
-    const fresh = getFreshLines(lines, lastLineKeySeen);
 
-    if (fresh.rotated && onLines) {
-      onLines(
-        [
-          {
-            stream: "system",
-            line: "live output buffer rotated"
-          }
-        ],
-        run
-      );
+    if (lines.length > 0 && onLines) {
+      onLines(lines, run);
     }
 
-    if (fresh.lines.length > 0 && onLines) {
-      onLines(fresh.lines, run);
-    }
-
-    if (fresh.latestLineKey) {
-      lastLineKeySeen = fresh.latestLineKey;
+    if (Number.isFinite(run.line_count)) {
+      nextLineOffset = Math.max(nextLineOffset, Number(run.line_count));
+    } else {
+      nextLineOffset += lines.length;
     }
 
     if (onProgress) {
@@ -129,45 +122,4 @@ export async function watchCodexRun(runId, options = {}) {
   }
 
   throw new Error(`run #${runId} watcher timed out`);
-}
-
-function getFreshLines(lines, lastLineKeySeen) {
-  if (!lines.length) {
-    return {
-      lines: [],
-      latestLineKey: lastLineKeySeen,
-      rotated: false
-    };
-  }
-
-  const latestLineKey = lineKey(lines[lines.length - 1]);
-  if (!lastLineKeySeen) {
-    return {
-      lines,
-      latestLineKey,
-      rotated: false
-    };
-  }
-
-  let seenIndex = -1;
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (lineKey(lines[i]) === lastLineKeySeen) {
-      seenIndex = i;
-      break;
-    }
-  }
-
-  if (seenIndex === -1) {
-    return {
-      lines,
-      latestLineKey,
-      rotated: true
-    };
-  }
-
-  return {
-    lines: lines.slice(seenIndex + 1),
-    latestLineKey,
-    rotated: false
-  };
 }

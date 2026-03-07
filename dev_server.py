@@ -8,7 +8,7 @@ import time
 import re
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 HOST = "::"
@@ -110,14 +110,15 @@ class ProgressTracker:
             "recent": list(reversed(recent)),
         }
 
-    def get(self, run_id: int):
+    def get(self, run_id: int, *, line_offset: int = 0):
         with self._lock:
             run = self._runs.get(run_id)
             if not run:
                 return None
-            return self._serialize_locked(run)
+            return self._serialize_locked(run, line_offset=line_offset)
 
-    def _serialize_locked(self, run):
+    def _serialize_locked(self, run, *, line_offset: int = 0):
+        offset = max(0, min(int(line_offset), len(run["lines"])))
         return {
             "id": run["id"],
             "status": run["status"],
@@ -133,7 +134,9 @@ class ProgressTracker:
             "final_message": run["final_message"],
             "returncode": run["returncode"],
             "error": run["error"],
-            "lines": list(run["lines"]),
+            "line_count": len(run["lines"]),
+            "line_offset": offset,
+            "lines": list(run["lines"][offset:]),
         }
 
     def _apply_event_locked(self, run, line: str):
@@ -184,7 +187,9 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        path = urlparse(self.path).path
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
+        query = parse_qs(parsed_url.query)
 
         if path == "/api/health":
             self._write_json(
@@ -217,7 +222,18 @@ class Handler(SimpleHTTPRequestHandler):
                 self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid run id"})
                 return
 
-            run = PROGRESS.get(run_id)
+            line_offset = 0
+            if "after_line" in query:
+                try:
+                    line_offset = max(0, int(query["after_line"][0]))
+                except (TypeError, ValueError, IndexError):
+                    self._write_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "after_line must be a non-negative integer"},
+                    )
+                    return
+
+            run = PROGRESS.get(run_id, line_offset=line_offset)
             if not run:
                 self._write_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "run not found", "run_id": run_id})
                 return

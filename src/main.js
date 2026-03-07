@@ -15,13 +15,23 @@ import { truncateText } from "./omdxe/util.js";
 const dom = getDockDom();
 const logger = createDockLogger(dom.codexLog);
 const ramCanvas = createRamCanvas(dom.ramFrame);
-const activeRunWatchers = new Set();
 const INIT_INTRO_MESSAGE = "omdxe: init complete. psi chat active. hold Ψ to switch Ω edit mode.";
 const SEND_MODE_CHAT = "chat";
 const SEND_MODE_OM = "om";
+const PROCESS_LANE_PSI = "psi";
+const PROCESS_LANE_OM = "om";
+const INDICATOR_STATE_IDLE = "idle";
+const INDICATOR_STATE_PSI = "psi";
+const INDICATOR_STATE_OM = "om";
+const INDICATOR_STATE_MERGED = "merged";
 const SEND_MODE_HOLD_MS = 460;
 const OMDXE_SESSION_STORAGE_KEY = "omdxe:session:id:v1";
 const OMDXE_CHAT_MEMORY_KEY = "omdxe:conversation:memory:v1";
+const activeRunWatchers = new Map();
+const pendingRunStarts = {
+  [PROCESS_LANE_PSI]: 0,
+  [PROCESS_LANE_OM]: 0
+};
 let omSessionId = loadOrCreateSessionId(OMDXE_SESSION_ID);
 let chatMemory = loadChatMemory();
 let ramStateEpoch = 0;
@@ -30,7 +40,6 @@ let isDockCollapsed = false;
 let syncTimerA = 0;
 let syncTimerB = 0;
 let lastRefreshActivateTs = 0;
-let pendingRunStarts = 0;
 let suppressToplineToggleUntilTs = 0;
 let dockExpandedHeightPx = 0;
 let bridgeReady = false;
@@ -41,6 +50,8 @@ let sendMode = SEND_MODE_CHAT;
 let suppressSubmitUntilTs = 0;
 let sendModeHoldTimer = 0;
 let processingIndicatorRenderer = null;
+let iframeOmPulseUntilTs = 0;
+let iframeOmPulseTimer = 0;
 const activationTsByElement = new WeakMap();
 
 syncDockLayout = installKeyboardDock({ dockEl: dom.dock, dockTabEl: dom.dockTab, inputEl: dom.dockInput });
@@ -158,6 +169,7 @@ async function onDockSubmit(event) {
   const parsed = parseOmCommand(inputText);
   const isExplicitOmCommand = parsed.isCommand;
   const isEditMode = sendMode === SEND_MODE_OM || isExplicitOmCommand;
+  const processLane = getProcessLane(isEditMode);
   const editRequest = isExplicitOmCommand ? parsed.command : inputText;
   if (isEditMode && !editRequest) {
     logger.append("omdxe: add text to run in Ω mode.");
@@ -169,7 +181,7 @@ async function onDockSubmit(event) {
   const commandPrefix = "om";
   const resumeLast = true;
   const runtimeContext = buildRuntimeContextBlock();
-  const conversationContext = buildConversationContextBlock(14000);
+  const conversationContext = buildConversationContextBlock(isEditMode ? 2800 : 5200);
   const message = isEditMode
     ? ramCanvas.buildEditPrompt(
       `${editRequest}\n\nRuntime context:\n${runtimeContext}\n\nConversation context:\n${conversationContext}`
@@ -177,7 +189,7 @@ async function onDockSubmit(event) {
     : buildChatMessageWithContext(inputText, runtimeContext, conversationContext);
 
   dom.dockSend.disabled = true;
-  pendingRunStarts += 1;
+  incrementPendingRunStart(processLane);
   updateProcessingState();
 
   try {
@@ -198,24 +210,23 @@ async function onDockSubmit(event) {
     if (!isEditMode) {
       appendConversationTurn("user", inputText);
     }
-    updateSessionStatus(`run #${runId} active`);
-    void watchRunCompletion(runId, ramStateEpoch, isEditMode);
+    updateSessionStatus(getRuntimeStatusLabel(`run #${runId} active`));
+    void watchRunCompletion(runId, ramStateEpoch, processLane, isEditMode);
   } catch (err) {
     logger.append(`om-error: ${err.message}`);
-    updateSessionStatus("run failed");
+    updateSessionStatus(getRuntimeStatusLabel("run failed"));
   } finally {
-    pendingRunStarts = Math.max(0, pendingRunStarts - 1);
+    decrementPendingRunStart(processLane);
     updateProcessingState();
     dom.dockSend.disabled = false;
     dom.dockInput.focus();
   }
 }
 
-async function watchRunCompletion(runId, runEpoch, isEditMode) {
-  if (activeRunWatchers.has(runId)) {
+async function watchRunCompletion(runId, runEpoch, processLane, isEditMode) {
+  if (!beginRunWatcher(runId, processLane)) {
     return;
   }
-  activeRunWatchers.add(runId);
   updateProcessingState();
   const streamState = { text: "" };
 
@@ -261,9 +272,9 @@ async function watchRunCompletion(runId, runEpoch, isEditMode) {
   } catch (err) {
     logger.append(`om-error: run #${runId} watcher failed: ${err.message}`);
   } finally {
-    activeRunWatchers.delete(runId);
+    finishRunWatcher(runId);
     updateProcessingState();
-    updateSessionStatus("idle");
+    updateSessionStatus(getRuntimeStatusLabel("idle"));
   }
 }
 
@@ -287,19 +298,21 @@ function applyRunResult(run, runEpoch, isEditMode) {
     logger.append(`om: ${reply}`);
     if (domWrite.applied > 0) {
       logger.append(`system: applied ${domWrite.applied} dom write block(s).`);
+      pulseIframeOmIndicator();
     }
     if (domWrite.errors > 0) {
       logger.append(`system: ${domWrite.errors} dom write block(s) failed.`);
     }
     appendConversationTurn("assistant", reply);
     setSurfaceResponseText(reply);
-    updateSessionStatus("conversation");
+    updateSessionStatus(getRuntimeStatusLabel("conversation"));
     return;
   }
 
   const result = ramCanvas.applyAssistantMessage(run.final_message || "");
   if (result.updated) {
     logger.append(`omdxe: run #${runId} updated RAM canvas.`);
+    pulseIframeOmIndicator();
   } else {
     const fallback = result.finalMessage || "(no final assistant message)";
     logger.append(`omdxe: #${runId} ${truncateText(fallback, 340)}`);
@@ -407,16 +420,138 @@ function buildConversationContextBlock(maxChars = 14000) {
   return ["[conversation]", ...kept, "[/conversation]"].join("\n");
 }
 
+function normalizeProcessLane(lane) {
+  return lane === PROCESS_LANE_OM ? PROCESS_LANE_OM : PROCESS_LANE_PSI;
+}
+
+function getProcessLane(isEditMode) {
+  return isEditMode ? PROCESS_LANE_OM : PROCESS_LANE_PSI;
+}
+
+function incrementPendingRunStart(lane) {
+  const key = normalizeProcessLane(lane);
+  pendingRunStarts[key] += 1;
+}
+
+function decrementPendingRunStart(lane) {
+  const key = normalizeProcessLane(lane);
+  pendingRunStarts[key] = Math.max(0, pendingRunStarts[key] - 1);
+}
+
+function beginRunWatcher(runId, lane) {
+  if (activeRunWatchers.has(runId)) {
+    return false;
+  }
+  activeRunWatchers.set(runId, normalizeProcessLane(lane));
+  return true;
+}
+
+function finishRunWatcher(runId) {
+  activeRunWatchers.delete(runId);
+}
+
+function resetProcessingState() {
+  activeRunWatchers.clear();
+  pendingRunStarts[PROCESS_LANE_PSI] = 0;
+  pendingRunStarts[PROCESS_LANE_OM] = 0;
+  iframeOmPulseUntilTs = 0;
+  if (iframeOmPulseTimer) {
+    clearTimeout(iframeOmPulseTimer);
+    iframeOmPulseTimer = 0;
+  }
+}
+
+function getProcessingSnapshot() {
+  let psiCount = pendingRunStarts[PROCESS_LANE_PSI];
+  let omCount = pendingRunStarts[PROCESS_LANE_OM];
+
+  for (const lane of activeRunWatchers.values()) {
+    if (lane === PROCESS_LANE_OM) {
+      omCount += 1;
+    } else {
+      psiCount += 1;
+    }
+  }
+
+  if (performance.now() < iframeOmPulseUntilTs) {
+    omCount += 1;
+  }
+
+  return {
+    psiCount,
+    omCount,
+    psiActive: psiCount > 0,
+    omActive: omCount > 0,
+    anyActive: psiCount > 0 || omCount > 0
+  };
+}
+
+function getRuntimeStatusLabel(fallback = "idle") {
+  const snapshot = getProcessingSnapshot();
+  if (snapshot.psiActive && snapshot.omActive) {
+    return "psi+om active";
+  }
+  if (snapshot.omActive) {
+    return "om active";
+  }
+  if (snapshot.psiActive) {
+    return "psi active";
+  }
+  return fallback;
+}
+
+function getIndicatorStateForHost(hostKind, snapshot) {
+  if (hostKind === "dock") {
+    return snapshot.psiActive ? INDICATOR_STATE_PSI : INDICATOR_STATE_IDLE;
+  }
+
+  if (snapshot.psiActive && snapshot.omActive) {
+    return INDICATOR_STATE_MERGED;
+  }
+  if (snapshot.omActive) {
+    return INDICATOR_STATE_OM;
+  }
+  if (snapshot.psiActive) {
+    return INDICATOR_STATE_PSI;
+  }
+  return INDICATOR_STATE_IDLE;
+}
+
+function applyIndicatorStateClasses(element, state) {
+  if (!element) {
+    return;
+  }
+  element.classList.toggle("is-active", state !== INDICATOR_STATE_IDLE);
+  element.classList.toggle("is-om-mode", state === INDICATOR_STATE_OM);
+  element.classList.toggle("is-merged", state === INDICATOR_STATE_MERGED);
+}
+
+function pulseIframeOmIndicator(durationMs = 900) {
+  const duration = Math.max(120, Math.floor(durationMs));
+  iframeOmPulseUntilTs = Math.max(iframeOmPulseUntilTs, performance.now() + duration);
+  if (iframeOmPulseTimer) {
+    clearTimeout(iframeOmPulseTimer);
+  }
+  iframeOmPulseTimer = setTimeout(() => {
+    iframeOmPulseTimer = 0;
+    updateProcessingState();
+  }, Math.max(0, iframeOmPulseUntilTs - performance.now()) + 30);
+  updateProcessingState();
+}
+
 function buildDomContextBlock() {
   const hostHtml = String(document.documentElement?.outerHTML || "");
   const frameHtml = String(ramCanvas.getCurrentHtml?.() || "");
   const activeEl = describeElement(document.activeElement);
+  const processing = getProcessingSnapshot();
 
   return [
     "[dom-context]",
     `active_element=${activeEl}`,
     `dock_collapsed=${isDockCollapsed ? "true" : "false"}`,
-    `processing=${pendingRunStarts > 0 || activeRunWatchers.size > 0 ? "true" : "false"}`,
+    `processing=${processing.anyActive ? "true" : "false"}`,
+    `psi_processing=${processing.psiActive ? "true" : "false"}`,
+    `om_processing=${processing.omActive ? "true" : "false"}`,
     "host_dom_html:",
     "```html",
     hostHtml,
@@ -622,8 +757,7 @@ function resetSessionsNow() {
   chatMemory = createEmptyChatMemory();
   persistChatMemory();
   ramStateEpoch += 1;
-  activeRunWatchers.clear();
-  pendingRunStarts = 0;
+  resetProcessingState();
   updateProcessingState();
   logger.append(`system: session reset. om=${omSessionId}`);
   updateSessionStatus("session reset");
@@ -959,15 +1093,19 @@ function installProcessingIndicatorRenderer() {
     return;
   }
 
-  const hosts = [dom.dockProcessing, dom.ramResponseWave].filter(Boolean);
-  if (hosts.length === 0) {
+  const hostSpecs = [
+    { host: dom.dockProcessing, kind: "dock" },
+    { host: dom.ramResponseWave, kind: "iframe" }
+  ].filter((entry) => Boolean(entry.host));
+  if (hostSpecs.length === 0) {
     processingIndicatorRenderer = null;
     return;
   }
 
   const ns = "http://www.w3.org/2000/svg";
   const entries = [];
-  for (const host of hosts) {
+  for (const spec of hostSpecs) {
+    const host = spec.host;
     const svg = document.createElementNS(ns, "svg");
     const pathA = document.createElementNS(ns, "path");
     const pathB = document.createElementNS(ns, "path");
@@ -980,41 +1118,68 @@ function installProcessingIndicatorRenderer() {
     svg.appendChild(pathB);
     host.textContent = "";
     host.appendChild(svg);
-    entries.push({ host, pathA, pathB });
+    entries.push({
+      host,
+      kind: spec.kind,
+      pathA,
+      pathB,
+      phase: 0,
+      amplitude: 2.2,
+      velocity: 0.56,
+      visualState: INDICATOR_STATE_IDLE
+    });
   }
 
   let rafId = 0;
   let lastTs = performance.now();
-  let phase = 0;
-  let isActive = false;
-  let mode = SEND_MODE_CHAT;
 
   const setPathWave = (entry) => {
-    const isOmMode = mode === SEND_MODE_OM;
-    const amp = isActive ? (isOmMode ? 6.4 : 5.4) : (isOmMode ? 3.6 : 3.1);
-    const strokeA = isOmMode ? "rgba(255, 200, 118, 0.95)" : "rgba(132, 227, 255, 0.96)";
-    const strokeB = isOmMode ? "rgba(255, 174, 94, 0.52)" : "rgba(92, 196, 255, 0.48)";
+    const state = entry.visualState;
+    const amp = entry.amplitude;
+    const isPsi = state === INDICATOR_STATE_PSI;
+    const isOm = state === INDICATOR_STATE_OM;
+    const isMerged = state === INDICATOR_STATE_MERGED;
+    const strokeA = isOm
+      ? "rgba(255, 200, 118, 0.94)"
+      : isMerged
+        ? "rgba(126, 226, 255, 0.96)"
+        : isPsi
+          ? "rgba(132, 227, 255, 0.98)"
+          : "rgba(124, 216, 255, 0.72)";
+    const strokeB = isOm
+      ? "rgba(255, 174, 94, 0.5)"
+      : isMerged
+        ? "rgba(255, 184, 102, 0.82)"
+        : isPsi
+          ? "rgba(92, 196, 255, 0.52)"
+          : "rgba(74, 158, 255, 0.34)";
     const dA = [];
     const dB = [];
-    const points = 40;
+    const points = 84;
 
     for (let i = 0; i <= points; i += 1) {
       const x = (i / points) * 100;
       const u = i / points;
+      const driftA = (u * Math.PI * 3.1) - entry.phase * 1.1;
+      const driftB = (u * Math.PI * 6.2) - entry.phase * 1.64;
+      const psiA = Math.sin(driftA) * 0.86 + Math.sin(driftB) * 0.14;
+      const psiB = (Math.sin(driftA + 1.18) * 0.84) + (Math.sin(driftB + 0.72) * 0.12);
+      const omDrift = u * Math.PI * 2.08 - entry.phase * 1.52;
+      const omA = Math.tanh(Math.tan(omDrift * 0.7) * 0.84);
+      const omB = Math.tanh(Math.tan(omDrift * 0.7 + 0.46) * 0.78);
+      const omCarrier = Math.sin((u * Math.PI * 5.4) - entry.phase * 1.08);
       let yA = 12;
       let yB = 12;
 
-      if (isOmMode) {
-        const a = (u * 2 - 1) * 1.16 + phase * 0.56;
-        const t = Math.tan(a);
-        const clipped = Math.max(-1.6, Math.min(1.6, t));
-        yA = 12 + clipped * amp * 0.48;
-        yB = 12 + Math.sin((u * Math.PI * 2.2) + phase * 0.42) * amp * 0.24;
+      if (isOm) {
+        yA = 12 + (omA * 0.84 + omCarrier * 0.12) * amp;
+        yB = 12 + (omB * 0.6 + Math.sin(omDrift + 1.2) * 0.18) * amp * 0.82;
+      } else if (isMerged) {
+        yA = 12 + (psiA * 0.54 + omA * 0.46 + omCarrier * 0.08) * amp;
+        yB = 12 + ((psiB * 0.34) + (omB * 0.62) + (Math.sin(omDrift + 1.1) * 0.08)) * amp * 0.82;
       } else {
-        const s1 = Math.sin((u * Math.PI * 2.4) + phase);
-        const s2 = Math.sin((u * Math.PI * 4.8) + phase * 1.32);
-        yA = 12 + (s1 * 0.84 + s2 * 0.16) * amp;
-        yB = 12 + Math.sin((u * Math.PI * 2.4) + phase + 1.32) * amp * 0.58;
+        yA = 12 + psiA * amp;
+        yB = 12 + psiB * amp * 0.76;
       }
 
       dA.push(`${i === 0 ? "M" : "L"} ${x.toFixed(2)} ${yA.toFixed(2)}`);
@@ -1030,24 +1195,36 @@ function installProcessingIndicatorRenderer() {
   const frame = (ts) => {
     const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
-    const speed = mode === SEND_MODE_OM
-      ? (isActive ? 3.0 : 1.0)
-      : (isActive ? 2.25 : 0.74);
-    phase += dt * speed;
-
     for (const entry of entries) {
+      const targetAmplitude = entry.visualState === INDICATOR_STATE_OM
+        ? 6.6
+        : entry.visualState === INDICATOR_STATE_MERGED
+          ? 6.9
+          : entry.visualState === INDICATOR_STATE_PSI
+            ? 5.8
+            : 2.6;
+      const targetVelocity = entry.visualState === INDICATOR_STATE_OM
+        ? 2.7
+        : entry.visualState === INDICATOR_STATE_MERGED
+          ? 2.45
+          : entry.visualState === INDICATOR_STATE_PSI
+            ? 2.15
+            : 0.72;
+      const easing = 1 - Math.exp(-dt * 8.5);
+      entry.amplitude += (targetAmplitude - entry.amplitude) * easing;
+      entry.velocity += (targetVelocity - entry.velocity) * easing;
+      entry.phase += dt * entry.velocity;
       setPathWave(entry);
     }
 
     rafId = requestAnimationFrame(frame);
   };
 
-  const setState = (processing, nextMode) => {
-    isActive = Boolean(processing);
-    mode = nextMode === SEND_MODE_OM ? SEND_MODE_OM : SEND_MODE_CHAT;
+  const setState = (nextState) => {
+    const dockState = String(nextState?.dock || INDICATOR_STATE_IDLE);
+    const iframeState = String(nextState?.iframe || INDICATOR_STATE_IDLE);
     for (const entry of entries) {
-      entry.host.classList.toggle("is-om-mode", mode === SEND_MODE_OM);
-      entry.host.classList.toggle("is-active", isActive);
+      entry.visualState = entry.kind === "dock" ? dockState : iframeState;
     }
   };
 
@@ -1059,20 +1236,18 @@ function installProcessingIndicatorRenderer() {
 }
 
 function updateProcessingState() {
-  const processing = pendingRunStarts > 0 || activeRunWatchers.size > 0;
-  const isOmMode = sendMode === SEND_MODE_OM;
-  if (dom.dockProcessing) {
-    dom.dockProcessing.classList.toggle("is-om-mode", isOmMode);
-    dom.dockProcessing.classList.toggle("is-active", processing);
-  }
-  if (dom.ramResponseWave) {
-    dom.ramResponseWave.classList.toggle("is-om-mode", isOmMode);
-    dom.ramResponseWave.classList.toggle("is-active", processing);
-  }
-  dom.dockSend.classList.toggle("is-processing", processing);
-  dom.dockForm.setAttribute("aria-busy", processing ? "true" : "false");
+  const snapshot = getProcessingSnapshot();
+  const dockState = getIndicatorStateForHost("dock", snapshot);
+  const iframeState = getIndicatorStateForHost("iframe", snapshot);
+  applyIndicatorStateClasses(dom.dockProcessing, dockState);
+  applyIndicatorStateClasses(dom.ramResponseWave, iframeState);
+  dom.dockSend.classList.toggle("is-processing", snapshot.anyActive);
+  dom.dockForm.setAttribute("aria-busy", snapshot.anyActive ? "true" : "false");
   if (processingIndicatorRenderer) {
-    processingIndicatorRenderer.setState(processing, isOmMode ? SEND_MODE_OM : SEND_MODE_CHAT);
+    processingIndicatorRenderer.setState({
+      dock: dockState,
+      iframe: iframeState
+    });
     return;
   }
   if (dom.dockProcessing) {
@@ -1530,8 +1705,7 @@ async function resetRamToDefaultFully() {
   dom.ramResetConfirm.disabled = true;
   dom.ramResetExit.disabled = true;
   ramStateEpoch += 1;
-  activeRunWatchers.clear();
-  pendingRunStarts = 0;
+  resetProcessingState();
   updateProcessingState();
 
   try {

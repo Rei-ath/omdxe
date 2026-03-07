@@ -113,7 +113,7 @@ body {
   width: 3rem;
   height: 1.05rem;
   align-self: flex-end;
-  opacity: 0.72;
+  opacity: 0.64;
   transition: opacity 120ms ease;
 }
 
@@ -355,7 +355,7 @@ body.dock-hidden .dock-reveal-zone {
   padding: 0 0.08rem;
   justify-self: center;
   align-self: center;
-  opacity: 0.76;
+  opacity: 0.68;
   pointer-events: none;
   transition: opacity 120ms ease, filter 120ms ease;
 }
@@ -367,6 +367,13 @@ body.dock-hidden .dock-reveal-zone {
 
 .dock-processing.is-om-mode {
   filter: drop-shadow(0 0 0.55rem rgba(255, 174, 94, 0.34));
+}
+
+.dock-processing.is-merged,
+.ram-response-wave.is-merged {
+  filter:
+    drop-shadow(0 0 0.45rem rgba(116, 213, 255, 0.3))
+    drop-shadow(0 0 0.7rem rgba(255, 186, 104, 0.18));
 }
 
 .wave-indicator svg {
