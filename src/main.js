@@ -233,10 +233,25 @@ async function watchRunCompletion(runId, runEpoch, processLane, isEditMode) {
   try {
     const run = await watchCodexRun(runId, {
       onLines(lines) {
+        const nextText = collectStreamAssistantText(lines, streamState.text);
+        if (nextText && nextText !== streamState.text) {
+          streamState.text = nextText;
+          if (isEditMode) {
+            ramCanvas.renderResponseStream(nextText, { done: false });
+            ramCanvas.previewAssistantMessage?.(nextText);
+          } else {
+            setSurfaceResponseText(nextText);
+          }
+        }
+
         if (isEditMode) {
           for (const entry of lines) {
             const stream = String(entry?.stream || "log");
-            const text = truncateText(String(entry?.line || "").trim(), 220);
+            const rawLine = String(entry?.line || "").trim();
+            if (!rawLine || shouldSuppressLiveRunLogLine(rawLine)) {
+              continue;
+            }
+            const text = truncateText(rawLine, 220);
             if (!text) {
               continue;
             }
@@ -244,32 +259,29 @@ async function watchRunCompletion(runId, runEpoch, processLane, isEditMode) {
           }
           return;
         }
-
-        const nextText = collectStreamAssistantText(lines, streamState.text);
-        if (!nextText || nextText === streamState.text) {
-          return;
-        }
-
-        streamState.text = nextText;
-        setSurfaceResponseText(nextText);
       },
       onProgress(runProgress) {
-        if (isEditMode) {
-          return;
-        }
-
         const nextText = extractAssistantText(runProgress);
         if (!nextText || nextText === streamState.text) {
           return;
         }
 
         streamState.text = nextText;
+        if (isEditMode) {
+          ramCanvas.renderResponseStream(nextText, { done: runProgress.status !== "running" });
+          ramCanvas.previewAssistantMessage?.(nextText);
+          return;
+        }
         setSurfaceResponseText(nextText);
       }
     });
 
     applyRunResult(run, runEpoch, isEditMode);
   } catch (err) {
+    if (isEditMode) {
+      ramCanvas.clearPreview?.();
+      ramCanvas.renderResponseStream(streamState.text, { done: true });
+    }
     logger.append(`om-error: run #${runId} watcher failed: ${err.message}`);
   } finally {
     finishRunWatcher(runId);
@@ -281,11 +293,17 @@ async function watchRunCompletion(runId, runEpoch, processLane, isEditMode) {
 function applyRunResult(run, runEpoch, isEditMode) {
   const runId = run?.id ?? "?";
   if (runEpoch !== ramStateEpoch) {
+    if (isEditMode) {
+      ramCanvas.clearPreview?.();
+    }
     logger.append(`system: ignored stale run #${runId} after reset.`);
     return;
   }
 
   if (run.status !== "ok") {
+    if (isEditMode) {
+      ramCanvas.clearPreview?.();
+    }
     const reason = run.error || `run ended with status ${run.status || "unknown"}`;
     logger.append(`om-error: #${runId} ${reason}`);
     return;
@@ -309,11 +327,13 @@ function applyRunResult(run, runEpoch, isEditMode) {
     return;
   }
 
+  ramCanvas.renderResponseStream(run.final_message || "", { done: true });
   const result = ramCanvas.applyAssistantMessage(run.final_message || "");
   if (result.updated) {
     logger.append(`omdxe: run #${runId} updated RAM canvas.`);
     pulseIframeOmIndicator();
   } else {
+    ramCanvas.clearPreview?.();
     const fallback = result.finalMessage || "(no final assistant message)";
     logger.append(`omdxe: #${runId} ${truncateText(fallback, 340)}`);
   }
@@ -699,6 +719,22 @@ function collectStreamAssistantText(lines, currentText = "") {
       continue;
     }
 
+    if (type === "agent_message_delta" || type === "agent.message.delta" || type === "message.delta") {
+      const delta = String(event?.delta ?? event?.text ?? "");
+      if (delta) {
+        text += delta;
+      }
+      continue;
+    }
+
+    if (type === "agent_message") {
+      const full = String(event?.message ?? event?.text ?? "").trim();
+      if (full) {
+        text = full;
+      }
+      continue;
+    }
+
     if (type === "item.delta") {
       const item = event?.item || {};
       if (item?.type === "agent_message") {
@@ -716,15 +752,34 @@ function collectStreamAssistantText(lines, currentText = "") {
       continue;
     }
 
-    if (type === "agent.message.delta" || type === "message.delta") {
-      const delta = String(event?.delta ?? event?.text ?? "");
-      if (delta) {
-        text += delta;
-      }
-    }
   }
 
   return text.trim();
+}
+
+function shouldSuppressLiveRunLogLine(rawLine) {
+  const raw = String(rawLine || "").trim();
+  if (!raw || raw[0] !== "{") {
+    return false;
+  }
+
+  let event = null;
+  try {
+    event = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+
+  const type = String(event?.type || "");
+  if (type === "response.output_text.delta" || type === "agent_message_delta" || type === "agent_message") {
+    return true;
+  }
+
+  if (type === "item.completed") {
+    return String(event?.item?.type || "") === "agent_message";
+  }
+
+  return type === "turn.started" || type === "thread.started";
 }
 
 function isSessionResetCommand(value) {

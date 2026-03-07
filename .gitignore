@@ -7,3 +7,9 @@ captures/
 externalNativeBuild/
 .cxx/
 .dev_server.log
+.server.log
+.omdxe_thread_state.json
+.codex-app-schema/
+.codex-app-ts/
+.codex-proto-log/
+__pycache__/

@@ -2,9 +2,11 @@ import { RAM_DOC_KEY } from "./constants.js";
 
 export function createRamCanvas(frameEl) {
   let ramHtml = "";
+  let previewHtml = "";
 
   function init() {
     const cached = loadRamCanvas();
+    previewHtml = "";
     ramHtml = cached || buildDefaultRamDocument();
     render();
     return { restored: Boolean(cached) };
@@ -12,6 +14,7 @@ export function createRamCanvas(frameEl) {
 
   function refresh() {
     const persisted = loadRamCanvas();
+    previewHtml = "";
     if (persisted) {
       ramHtml = persisted;
     }
@@ -20,6 +23,7 @@ export function createRamCanvas(frameEl) {
 
   function resetToDefault(options = {}) {
     const clearPersisted = options?.clearPersisted === true;
+    previewHtml = "";
     ramHtml = buildDefaultRamDocument();
     if (clearPersisted) {
       try {
@@ -64,6 +68,7 @@ export function createRamCanvas(frameEl) {
       };
     }
 
+    previewHtml = "";
     ramHtml = normalizeRamDocument(nextRam);
     persistRamCanvas();
     render();
@@ -119,11 +124,36 @@ export function createRamCanvas(frameEl) {
   }
 
   function render() {
-    frameEl.srcdoc = ramHtml;
+    frameEl.srcdoc = previewHtml || ramHtml;
   }
 
   function getCurrentHtml() {
     return String(ramHtml || "");
+  }
+
+  function previewAssistantMessage(text) {
+    const answer = String(text || "");
+    const nextRam = extractRamHtml(answer);
+    if (!nextRam) {
+      return false;
+    }
+
+    const normalized = normalizeRamDocument(nextRam);
+    if (previewHtml === normalized) {
+      return true;
+    }
+
+    previewHtml = normalized;
+    render();
+    return true;
+  }
+
+  function clearPreview() {
+    if (!previewHtml) {
+      return;
+    }
+    previewHtml = "";
+    render();
   }
 
   function loadRamCanvas() {
@@ -153,6 +183,8 @@ export function createRamCanvas(frameEl) {
     resetToDefault,
     buildEditPrompt,
     applyAssistantMessage,
+    previewAssistantMessage,
+    clearPreview,
     renderResponseText,
     renderResponseStream,
     getCurrentHtml
